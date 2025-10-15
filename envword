@@ -1,0 +1,5 @@
+# PORT=5000
+MONGO_URI=mongodb+srv://sivakumar:siva@cluster0.ufpyq.mongodb.net/complaintsdb
+# MONGO_URI=mongodb://127.0.0.1:27017/complaintsdb
+
+JWT_SECRET=your_jwt_secret
