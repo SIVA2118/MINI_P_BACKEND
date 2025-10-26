@@ -1,17 +1,17 @@
-// routes/complaints.js
 const express = require('express');
 const router = express.Router();
 const Complaint = require('../models/Complaint');
 const auth = require('../middleware/authMiddleware');
-const role = require('../middleware/roleMiddleware');
 const User = require('../models/User');
 
-// ✅ Create complaint - User & SuperAdmin can create
+// 📌 Create complaint - User & SuperAdmin can create
 router.post('/', auth, async (req, res) => {
   try {
-    const allowed = ['68a22353a77d5c33835893a2', 'SuperAdmin'];
-    if (!allowed.includes(req.user.role)) {
-      return res.status(403).json({ message: 'Only Users or SuperAdmin can create complaints' });
+    // Dynamic allowed roles for creation
+    const allowedCreateRoles = [req.user.role, 'SuperAdmin'];
+
+    if (!allowedCreateRoles.includes(req.user.role)) {
+      return res.status(403).json({ message: 'Only certain roles can create complaints' });
     }
 
     const { title, description, blockName, roomNumber, complaintType, remarks, attachment } = req.body;
@@ -41,18 +41,18 @@ router.post('/', auth, async (req, res) => {
   }
 });
 
-// List complaints - depends on role
+// 📌 List complaints - filtered by role
 router.get('/', auth, async (req, res) => {
   try {
     const { page = 1, limit = 50 } = req.query;
     let query = {};
 
     if (req.user.role === 'SuperAdmin') {
-      query = {}; // all
-    } else if (req.user.role === '68a22353a77d5c33835893a2') {
-      query = { user: req.user._id }; // only own
+      query = {}; // all complaints
+    } else if (req.user.role === req.user.role) {
+      query = { user: req.user._id }; // only own complaints
     } else {
-      // technicians/staff: only assigned to them
+      // staff/technician: only complaints assigned to them
       query = { assignedTo: req.user._id };
     }
 
@@ -64,69 +64,87 @@ router.get('/', auth, async (req, res) => {
       .limit(parseInt(limit));
 
     res.json(items);
-  } catch (err) { res.status(500).json({ message: err.message }); }
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
-// Get complaint details
+// 📌 Get complaint by ID - access depends on role
 router.get('/:id', auth, async (req, res) => {
   try {
-    const c = await Complaint.findById(req.params.id).populate('user assignedTo');
-    if (!c) return res.status(404).json({ message: 'Complaint not found' });
+    const complaint = await Complaint.findById(req.params.id)
+      .populate('user', 'username email role')
+      .populate('assignedTo', 'username email role');
 
-    // access check
-    if (req.user.role === 'SuperAdmin') return res.json(c);
-    if (req.user.role === '68a22353a77d5c33835893a2' && c.user._id.toString() === req.user._id.toString()) return res.json(c);
-    if (c.assignedTo && c.assignedTo._id.toString() === req.user._id.toString()) return res.json(c);
+    if (!complaint) return res.status(404).json({ message: 'Complaint not found' });
+
+    if (req.user.role === 'SuperAdmin') return res.json(complaint);
+    if (req.user.role === 'user' && complaint.user._id.toString() === req.user._id.toString()) return res.json(complaint);
+    if (complaint.assignedTo && complaint.assignedTo._id.toString() === req.user._id.toString()) return res.json(complaint);
 
     return res.status(403).json({ message: 'Access denied' });
-  } catch (err) { res.status(500).json({ message: err.message }); }
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
-// Assign complaint - SuperAdmin only
-router.patch('/:id/assign', auth, role('SuperAdmin'), async (req, res) => {
+// 📌 Assign complaint - SuperAdmin only
+router.patch('/:id/assign', auth, async (req, res) => {
   try {
+    if (req.user.role !== 'SuperAdmin') {
+      return res.status(403).json({ message: 'Only SuperAdmin can assign complaints' });
+    }
+
     const { assigneeId } = req.body;
     const user = await User.findById(assigneeId);
     if (!user) return res.status(404).json({ message: 'Assignee not found' });
 
-    const complaint = await Complaint.findByIdAndUpdate(req.params.id, { assignedTo: assigneeId, status: 'Assigned' }, { new: true })
-      .populate('assignedTo', 'username role email');
+    const complaint = await Complaint.findByIdAndUpdate(
+      req.params.id,
+      { assignedTo: assigneeId, status: 'Assigned' },
+      { new: true }
+    ).populate('assignedTo', 'username role email');
+
     res.json(complaint);
-  } catch (err) { res.status(500).json({ message: err.message }); }
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
-// Change status - Staff (assigned) can update status; SuperAdmin also allowed
+// 📌 Change complaint status - Staff (assigned) & SuperAdmin
 router.patch('/:id/status', auth, async (req, res) => {
   try {
     const { status } = req.body;
     if (!status) return res.status(400).json({ message: 'Provide status' });
 
     const complaint = await Complaint.findById(req.params.id);
-    if (!complaint) return res.status(404).json({ message: 'Not found' });
+    if (!complaint) return res.status(404).json({ message: 'Complaint not found' });
 
     if (req.user.role === 'SuperAdmin') {
       complaint.status = status;
     } else {
-      // technician/staff must be assigned to this complaint to change status
       if (!complaint.assignedTo || complaint.assignedTo.toString() !== req.user._id.toString()) {
         return res.status(403).json({ message: 'Only assigned staff can change status' });
       }
       complaint.status = status;
     }
+
     await complaint.save();
-    const popped = await Complaint.findById(complaint._id).populate('assignedTo user', 'username email role');
-    res.json(popped);
-  } catch (err) { res.status(500).json({ message: err.message }); }
+    const updated = await Complaint.findById(complaint._id)
+      .populate('assignedTo user', 'username email role');
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
-// Dashboard totals (counts) - accessible to all roles but results filtered
+// 📌 Dashboard counts (total, pending, assigned, completed)
 router.get('/dashboard/stats', auth, async (req, res) => {
   try {
     let match = {};
-    if (req.user.role === '68a22353a77d5c33835893a2') {
+    if (req.user.role === 'user') {
       match = { user: req.user._id };
     } else if (req.user.role !== 'SuperAdmin') {
-      // non-superadmin staff see only assigned
       match = { assignedTo: req.user._id };
     }
 
@@ -136,7 +154,9 @@ router.get('/dashboard/stats', auth, async (req, res) => {
     const closed = await Complaint.countDocuments({ ...match, status: 'Completed' });
 
     res.json({ total, pending, assigned, closed });
-  } catch (err) { res.status(500).json({ message: err.message }); }
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
 });
 
 module.exports = router;
